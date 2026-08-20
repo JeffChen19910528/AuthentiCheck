@@ -19,7 +19,7 @@ SOURCE_A = _source("Transformers Paper", "Transformer architectures enable power
 SOURCE_B = _source("NLP Survey", "Natural language processing uses deep neural networks.")
 
 
-def _mock_semantic(texts):
+def _mock_semantic(texts, model_name=None):
     n = len(texts)
     mat = np.eye(n, dtype=float)
     for i in range(0, n - 1, 2):

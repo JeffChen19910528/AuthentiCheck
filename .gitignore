@@ -37,6 +37,7 @@ sentence_transformers/
 
 # === Claude Code local settings ===
 .claude/settings.local.json
+.claude_recovery/
 
 # === IDE & OS ===
 .vscode/

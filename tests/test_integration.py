@@ -53,7 +53,7 @@ FAKE_SOURCES = [
 ]
 
 
-def _fake_semantic_cosine(texts):
+def _fake_semantic_cosine(texts, model_name=None):
     n = len(texts)
     mat = [[0.0] * n for _ in range(n)]
     for i in range(n):

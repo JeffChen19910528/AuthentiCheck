@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from typing import List
 
+from config import AnalysisConfig, DEFAULT_CONFIG
+
 
 @dataclass
 class ScoreMetrics:
@@ -15,8 +17,10 @@ class ScoreMetrics:
 def compute_metrics(
     similarity_results: List[object],
     citation_adjustments: List[object],
-    high_threshold: float = 0.45,
+    high_threshold: float = None,
+    config: AnalysisConfig = DEFAULT_CONFIG,
 ) -> ScoreMetrics:
+    threshold = high_threshold if high_threshold is not None else config.high_similarity_threshold
     if not similarity_results:
         return ScoreMetrics(
             overall_similarity_pct=0.0,
@@ -38,7 +42,7 @@ def compute_metrics(
 
     overall = sum(adjusted_scores) / len(adjusted_scores) * 100
 
-    high_chunks = [r for r in similarity_results if r.combined_score >= high_threshold]
+    high_chunks = [r for r in similarity_results if r.combined_score >= threshold]
     high_ratio = len(high_chunks) / len(similarity_results) if similarity_results else 0.0
 
     uncited_high = [
@@ -49,7 +53,7 @@ def compute_metrics(
 
     paraphrase_score = sum(r.semantic_score for r in similarity_results) / len(similarity_results)
 
-    risk_level, risk_explanation = _classify(overall, high_ratio, uncited_ratio, paraphrase_score)
+    risk_level, risk_explanation = _classify(overall, high_ratio, uncited_ratio, paraphrase_score, config)
 
     return ScoreMetrics(
         overall_similarity_pct=round(overall, 1),
@@ -66,14 +70,21 @@ def _classify(
     high_ratio: float,
     uncited_ratio: float,
     paraphrase: float,
+    config: AnalysisConfig = DEFAULT_CONFIG,
 ) -> tuple:
-    if overall >= 40 and (uncited_ratio >= 0.5 or paraphrase >= 0.6):
+    if overall >= config.risk_high_overall_pct and (
+        uncited_ratio >= config.risk_high_uncited_ratio or paraphrase >= config.risk_high_paraphrase
+    ):
         return (
             "High",
             "A large proportion of the document contains uncited or paraphrased content "
             "that closely matches external sources, indicating a high likelihood of plagiarism risk.",
         )
-    elif overall >= 20 or uncited_ratio >= 0.3 or paraphrase >= 0.4:
+    elif (
+        overall >= config.risk_medium_overall_pct
+        or uncited_ratio >= config.risk_medium_uncited_ratio
+        or paraphrase >= config.risk_medium_paraphrase
+    ):
         return (
             "Medium",
             "Moderate similarity with some uncited passages detected. "

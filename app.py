@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 from flask import Flask, request, render_template, send_file, Response, jsonify
 
+from core.job_store import JobStore
+from core.pipeline import STAGE_RETRIEVE_PROGRESS, run_pipeline
 from i18n.translations import t, SUPPORTED_LANGS
 
 app = Flask(__name__)
@@ -17,74 +19,65 @@ UPLOAD_FOLDER.mkdir(exist_ok=True)
 REPORT_FOLDER.mkdir(exist_ok=True)
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
 
-jobs = {}  # job_id -> { status, progress, step, ... }
+jobs = JobStore()
+
+# Percentage bands allotted to each pipeline stage in the SSE progress feed.
+# Retrieval gets the largest, variable-width band since it dominates runtime.
+_STAGE_PCT = {
+    "step_parse": 5,
+    "step_pre": 15,
+    "step_chunk": 22,
+    "step_sim": 78,
+    "step_cite": 88,
+    "step_report": 95,
+    "step_complete": 100,
+}
 
 
 def _allowed(filename: str) -> bool:
     return Path(filename).suffix.lower() in ALLOWED_EXTENSIONS
 
 
+def _make_web_progress(job_id: str, lang: str):
+    def on_progress(stage: str, current: int, total: int) -> None:
+        if stage == STAGE_RETRIEVE_PROGRESS:
+            pct = 25 + int(50 * current / max(total, 1))
+            jobs.update(job_id, progress=pct, step=t(lang, stage, i=current, n=total))
+            return
+        pct = _STAGE_PCT.get(stage)
+        if pct is not None:
+            jobs.update(job_id, progress=pct, step=t(lang, stage))
+
+    return on_progress
+
+
 def run_analysis(job_id, upload_path, filename, fmt, no_semantic, chunk_strategy, lang):
-    def update(progress: int, step: str):
-        jobs[job_id].update({"progress": progress, "step": step})
-
     try:
-        update(5, t(lang, "step_parse"))
-        from ingestion.document_parser import parse
-        doc = parse(str(upload_path))
+        result = run_pipeline(
+            str(upload_path),
+            fmt=fmt,
+            no_semantic=no_semantic,
+            chunk_strategy=chunk_strategy,
+            lang=lang,
+            on_progress=_make_web_progress(job_id, lang),
+        )
 
-        update(15, t(lang, "step_pre"))
-        from preprocessing.text_cleaner import clean
-        cleaned = clean(doc.body)
-
-        update(22, t(lang, "step_chunk"))
-        from chunking.chunker import chunk
-        chunks = chunk(cleaned.cleaned, strategy=chunk_strategy)
-
-        from retrieval.source_retriever import retrieve_sources
-        sources_per_chunk = []
-        n = len(chunks)
-        for i, c in enumerate(chunks):
-            pct = 25 + int(50 * i / max(n, 1))
-            update(pct, t(lang, "step_retrieve_n", i=i + 1, n=n))
-            sources = retrieve_sources(c.text, top_n=5)
-            sources_per_chunk.append(sources)
-
-        update(78, t(lang, "step_sim"))
-        from similarity.engine import compute_similarity
-        sim_results = compute_similarity(chunks, sources_per_chunk, semantic=not no_semantic)
-
-        update(88, t(lang, "step_cite"))
-        from citation.citation_checker import adjust_for_citations
-        adj = adjust_for_citations(sim_results, cleaned.cleaned, chunks)
-
-        update(95, t(lang, "step_report"))
-        from scoring.scorer import compute_metrics
-        from report.generator import build_report, render_html, render_text
-        metrics = compute_metrics(sim_results, adj)
-        report = build_report(doc.title or Path(filename).stem, metrics, sim_results, adj, lang=lang)
-
-        if fmt == "html":
-            content = render_html(report)
-            ext = ".html"
-        else:
-            content = render_text(report)
-            ext = ".txt"
-
+        ext = result.output_ext
         report_path = REPORT_FOLDER / f"{job_id}_report{ext}"
-        report_path.write_text(content, encoding="utf-8")
+        report_path.write_text(result.content, encoding="utf-8")
 
-        jobs[job_id].update({
-            "status": "done",
-            "progress": 100,
-            "step": t(lang, "step_complete"),
-            "fmt": fmt,
-            "report_path": str(report_path),
-            "html_content": content if fmt == "html" else None,
-        })
+        jobs.update(
+            job_id,
+            status="done",
+            progress=100,
+            step=t(lang, "step_complete"),
+            fmt=fmt,
+            report_path=str(report_path),
+            html_content=result.content if fmt == "html" else None,
+        )
 
     except Exception as e:
-        jobs[job_id].update({"status": "error", "step": f"Error: {e}", "progress": 0})
+        jobs.update(job_id, status="error", step=f"Error: {e}", progress=0)
     finally:
         if Path(upload_path).exists():
             Path(upload_path).unlink()
@@ -116,7 +109,7 @@ def analyze():
     no_semantic = "no_semantic" in request.form
     chunk_strategy = request.form.get("chunk_strategy", "sentences")
 
-    jobs[job_id] = {"status": "running", "progress": 0, "step": t(lang, "step_starting")}
+    jobs.create(job_id, {"status": "running", "progress": 0, "step": t(lang, "step_starting")})
     threading.Thread(
         target=run_analysis,
         args=(job_id, upload_path, file.filename, fmt, no_semantic, chunk_strategy, lang),

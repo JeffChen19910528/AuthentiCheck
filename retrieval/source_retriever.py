@@ -1,7 +1,11 @@
 import time
 import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from typing import List, Optional
+from functools import lru_cache
+from typing import Callable, List, Optional
+
+from config import AnalysisConfig, DEFAULT_CONFIG
 
 
 @dataclass
@@ -14,10 +18,18 @@ class SourceResult:
     source_api: str = ""
 
 
+@lru_cache(maxsize=1)
+def _load_keybert_model():
+    """Cached model load — KeyBERT wraps a sentence-transformer that is
+    expensive to instantiate; reuse it across all _extract_keywords() calls
+    instead of rebuilding it once per chunk."""
+    from keybert import KeyBERT
+    return KeyBERT()
+
+
 def _extract_keywords(text: str, top_n: int = 5) -> List[str]:
     try:
-        from keybert import KeyBERT
-        kw_model = KeyBERT()
+        kw_model = _load_keybert_model()
         keywords = kw_model.extract_keywords(text, keyphrase_ngram_range=(1, 2), top_n=top_n)
         return [kw for kw, _ in keywords]
     except Exception:
@@ -147,3 +159,40 @@ def retrieve_sources(chunk_text: str, top_n: int = 5) -> List[SourceResult]:
             deduped.append(r)
 
     return deduped[:top_n]
+
+
+def retrieve_sources_for_chunks(
+    chunks: List[object],
+    top_n: int = None,
+    max_workers: int = None,
+    on_progress: Optional[Callable[[int, int], None]] = None,
+    config: AnalysisConfig = DEFAULT_CONFIG,
+) -> List[List[SourceResult]]:
+    """Retrieve candidate sources for every chunk concurrently.
+
+    Each chunk's retrieve_sources() call is dominated by network latency
+    (three sequential HTTP APIs with throttling sleeps), so running chunks
+    in a thread pool cuts wall-clock time roughly by max_workers for
+    documents with many chunks. Results preserve input order regardless of
+    completion order; on_progress(done, total) fires as each chunk finishes.
+    """
+    n = top_n if top_n is not None else config.top_n_sources
+    workers = max_workers if max_workers is not None else config.retrieval_max_workers
+
+    results: List[Optional[List[SourceResult]]] = [None] * len(chunks)
+    if not chunks:
+        return []
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        future_to_index = {
+            executor.submit(retrieve_sources, c.text, n): i for i, c in enumerate(chunks)
+        }
+        done = 0
+        for future in as_completed(future_to_index):
+            i = future_to_index[future]
+            results[i] = future.result()
+            done += 1
+            if on_progress:
+                on_progress(done, len(chunks))
+
+    return results

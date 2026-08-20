@@ -1,6 +1,9 @@
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import List, Tuple
 import re
+
+from config import AnalysisConfig, DEFAULT_CONFIG
 
 
 @dataclass
@@ -37,10 +40,17 @@ def _tfidf_cosine(texts: List[str]) -> List[List[float]]:
     return cosine_similarity(matrix).tolist()
 
 
-def _semantic_cosine(texts: List[str]) -> List[List[float]]:
+@lru_cache(maxsize=2)
+def _load_semantic_model(model_name: str):
+    """Cached model load — reused across calls/pipeline runs instead of being
+    reloaded from disk on every compute_similarity() invocation."""
     from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(model_name)
+
+
+def _semantic_cosine(texts: List[str], model_name: str = DEFAULT_CONFIG.semantic_model_name) -> List[List[float]]:
     from sklearn.metrics.pairwise import cosine_similarity
-    model = SentenceTransformer("all-MiniLM-L6-v2")
+    model = _load_semantic_model(model_name)
     embeddings = model.encode(texts, convert_to_numpy=True)
     return cosine_similarity(embeddings).tolist()
 
@@ -49,6 +59,7 @@ def compute_similarity(
     chunks: List[object],
     sources_per_chunk: List[List[object]],
     semantic: bool = True,
+    config: AnalysisConfig = DEFAULT_CONFIG,
 ) -> List[SimilarityResult]:
     results: List[SimilarityResult] = []
 
@@ -70,16 +81,20 @@ def compute_similarity(
     tfidf_matrix = _tfidf_cosine(all_texts)
 
     if semantic:
-        sem_matrix = _semantic_cosine(all_texts)
+        sem_matrix = _semantic_cosine(all_texts, config.semantic_model_name)
     else:
         sem_matrix = [[0.0] * len(all_texts)] * len(all_texts)
 
     for ci, idx_a, chunk, source in pairs:
         idx_b = idx_a + 1
         lex = float(tfidf_matrix[idx_a][idx_b])
-        ngram = _ngram_overlap(chunk.text, all_texts[idx_b])
+        ngram = _ngram_overlap(chunk.text, all_texts[idx_b], config.ngram_size)
         sem = float(sem_matrix[idx_a][idx_b]) if semantic else 0.0
-        combined = 0.4 * lex + 0.2 * ngram + 0.4 * sem
+        combined = (
+            config.weight_lexical * lex
+            + config.weight_ngram * ngram
+            + config.weight_semantic * sem
+        )
 
         results.append(SimilarityResult(
             chunk_text=chunk.text,

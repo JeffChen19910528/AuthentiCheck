@@ -2,9 +2,8 @@ import re
 from dataclasses import dataclass
 from typing import List
 
+from citation.patterns import find_citation_spans
 
-_CITATION_APA = re.compile(r"\(([A-Z][a-zA-Z\-]+(?:\s+et\s+al\.)?),?\s+\d{4}[a-z]?\)")
-_CITATION_NUM = re.compile(r"\[(\d+(?:,\s*\d+)*)\]")
 _COMMON_ACADEMIC = re.compile(
     r"\b(in this (paper|study|work|article)|as shown in|it is (well[- ]known|widely|commonly)|"
     r"for example|for instance|such as|in order to|due to|as a result|in conclusion|"
@@ -21,13 +20,7 @@ class CleanedText:
 
 
 def find_citations(text: str) -> List[dict]:
-    spans = []
-    for m in _CITATION_APA.finditer(text):
-        spans.append({"start": m.start(), "end": m.end(), "raw": m.group(), "type": "apa"})
-    for m in _CITATION_NUM.finditer(text):
-        spans.append({"start": m.start(), "end": m.end(), "raw": m.group(), "type": "numeric"})
-    spans.sort(key=lambda x: x["start"])
-    return spans
+    return find_citation_spans(text)
 
 
 def find_common_phrases(text: str) -> List[dict]:

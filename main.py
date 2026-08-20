@@ -2,63 +2,58 @@ import argparse
 import sys
 from pathlib import Path
 
+from core.pipeline import (
+    STAGE_CHUNK, STAGE_CITATION, STAGE_COMPLETE, STAGE_ORDER, STAGE_PARSE,
+    STAGE_PREPROCESS, STAGE_REPORT, STAGE_RETRIEVE, STAGE_RETRIEVE_PROGRESS,
+    STAGE_SIMILARITY, run_pipeline,
+)
+
+_STAGE_LABELS = {
+    STAGE_PARSE: "Parsing document",
+    STAGE_PREPROCESS: "Preprocessing text",
+    STAGE_CHUNK: "Chunking text",
+    STAGE_RETRIEVE: "Retrieving candidate sources (API queries)",
+    STAGE_SIMILARITY: "Computing similarity scores",
+    STAGE_CITATION: "Applying citation awareness",
+    STAGE_REPORT: "Scoring and generating report",
+}
+_TOTAL_STAGES = len(STAGE_ORDER)
+
+
+def _make_cli_progress():
+    seen_retrieve_header = False
+
+    def on_progress(stage: str, current: int, total: int) -> None:
+        nonlocal seen_retrieve_header
+        if stage == STAGE_RETRIEVE_PROGRESS:
+            sys.stdout.write(f"\r      chunk {current}/{total}")
+            sys.stdout.flush()
+            if current == total:
+                print()
+            return
+        if stage == STAGE_COMPLETE:
+            return
+        step_num = STAGE_ORDER.index(stage) + 1
+        print(f"[{step_num}/{_TOTAL_STAGES}] {_STAGE_LABELS[stage]}...")
+
+    return on_progress
+
 
 def run(input_path: str, output: str, fmt: str, no_semantic: bool, chunk_strategy: str):
-    from ingestion.document_parser import parse
-    from preprocessing.text_cleaner import clean
-    from chunking.chunker import chunk
-    from retrieval.source_retriever import retrieve_sources
-    from similarity.engine import compute_similarity
-    from citation.citation_checker import adjust_for_citations
-    from scoring.scorer import compute_metrics
-    from report.generator import build_report, render_text, render_html
+    result = run_pipeline(
+        input_path,
+        fmt=fmt,
+        no_semantic=no_semantic,
+        chunk_strategy=chunk_strategy,
+        on_progress=_make_cli_progress(),
+    )
 
-    print(f"[1/7] Parsing document: {input_path}")
-    doc = parse(input_path)
-
-    print("[2/7] Preprocessing text...")
-    cleaned = clean(doc.body)
-
-    print(f"[3/7] Chunking ({chunk_strategy})...")
-    chunks = chunk(cleaned.cleaned, strategy=chunk_strategy)
-    print(f"      → {len(chunks)} chunks")
-
-    print("[4/7] Retrieving candidate sources (API queries)...")
-    sources_per_chunk = []
-    for i, c in enumerate(chunks):
-        sys.stdout.write(f"\r      chunk {i+1}/{len(chunks)}")
-        sys.stdout.flush()
-        sources = retrieve_sources(c.text, top_n=5)
-        sources_per_chunk.append(sources)
-    print()
-
-    print("[5/7] Computing similarity scores...")
-    sim_results = compute_similarity(chunks, sources_per_chunk, semantic=not no_semantic)
-
-    print("[6/7] Applying citation awareness...")
-    adj = adjust_for_citations(sim_results, cleaned.cleaned, chunks)
-
-    print("[7/7] Scoring and generating report...")
-    metrics = compute_metrics(sim_results, adj)
-    report = build_report(doc.title or Path(input_path).stem, metrics, sim_results, adj)
-
-    if fmt == "html":
-        content = render_html(report)
-        ext = ".html"
-    else:
-        content = render_text(report)
-        ext = ".txt"
-
-    if output:
-        out_path = output
-    else:
-        out_path = str(Path(input_path).stem) + "_report" + ext
-
+    out_path = output or (str(Path(input_path).stem) + "_report" + result.output_ext)
     with open(out_path, "w", encoding="utf-8") as f:
-        f.write(content)
+        f.write(result.content)
 
     if fmt == "text":
-        print("\n" + content)
+        print("\n" + result.content)
 
     print(f"\nReport saved → {out_path}")
 
