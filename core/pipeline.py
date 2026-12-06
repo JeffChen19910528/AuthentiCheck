@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from config import AnalysisConfig, DEFAULT_CONFIG
+from core.errors import AnalysisError
 
 # Stage identifiers passed to the progress callback. Each front-end maps
 # these to its own presentation (CLI text, localized SSE progress, ...) —
@@ -74,6 +75,8 @@ def run_pipeline(
 
     progress(STAGE_CHUNK, 0, 1)
     chunks = chunk(cleaned.cleaned, strategy=chunk_strategy)
+    if len(chunks) > config.max_chunks:
+        raise AnalysisError("err_too_much_text", n=config.max_text_chars)
 
     progress(STAGE_RETRIEVE, 0, len(chunks))
     sources_per_chunk = retrieve_sources_for_chunks(

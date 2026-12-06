@@ -2,6 +2,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from core.errors import AnalysisError
 from core.pipeline import (
     STAGE_CHUNK, STAGE_CITATION, STAGE_COMPLETE, STAGE_ORDER, STAGE_PARSE,
     STAGE_PREPROCESS, STAGE_REPORT, STAGE_RETRIEVE, STAGE_RETRIEVE_PROGRESS,
@@ -106,7 +107,11 @@ def main():
         print(f"Error: file not found: {input_path}", file=sys.stderr)
         sys.exit(1)
 
-    run(input_path, args.output, args.fmt, args.no_semantic, args.chunk_strategy)
+    try:
+        run(input_path, args.output, args.fmt, args.no_semantic, args.chunk_strategy)
+    except AnalysisError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

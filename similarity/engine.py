@@ -1,7 +1,15 @@
+"""Lexical, n-gram and semantic similarity between chunks and their sources.
+
+Only the (chunk, candidate source) pairs that are needed are scored. Building
+a full text-by-text cosine matrix would cost O(pairs²) time and memory (about
+4 GB for a 1000-chunk document); this is linear in the number of pairs, and
+each distinct text is tokenised into n-grams and embedded only once.
+"""
+import re
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import List, Tuple
-import re
+from typing import Dict, List, Sequence
 
 from config import AnalysisConfig, DEFAULT_CONFIG
 
@@ -19,40 +27,68 @@ class SimilarityResult:
     chunk_index: int
 
 
+_TOKEN = re.compile(r"\b\w+\b")
+
+
 def _get_ngrams(text: str, n: int) -> set:
-    tokens = re.findall(r"\b\w+\b", text.lower())
+    tokens = _TOKEN.findall(text.lower())
     return set(zip(*[tokens[i:] for i in range(n)])) if len(tokens) >= n else set()
 
 
-def _ngram_overlap(a: str, b: str, n: int = 3) -> float:
-    grams_a = _get_ngrams(a, n)
-    grams_b = _get_ngrams(b, n)
+def _overlap(grams_a: set, grams_b: set) -> float:
     if not grams_a or not grams_b:
         return 0.0
     return len(grams_a & grams_b) / max(len(grams_a), len(grams_b))
 
 
-def _tfidf_cosine(texts: List[str]) -> List[List[float]]:
+def _ngram_overlap(a: str, b: str, n: int = 3) -> float:
+    return _overlap(_get_ngrams(a, n), _get_ngrams(b, n))
+
+
+def _tfidf_pair_cosine(texts_a: Sequence[str], texts_b: Sequence[str]) -> List[float]:
+    """TF-IDF cosine of texts_a[i] with texts_b[i]."""
+    import numpy as np
     from sklearn.feature_extraction.text import TfidfVectorizer
-    from sklearn.metrics.pairwise import cosine_similarity
-    vec = TfidfVectorizer(stop_words="english")
-    matrix = vec.fit_transform(texts)
-    return cosine_similarity(matrix).tolist()
+
+    corpus = [text for pair in zip(texts_a, texts_b) for text in pair]
+    try:
+        matrix = TfidfVectorizer(stop_words="english").fit_transform(corpus)
+    except ValueError:  # nothing but stop words / punctuation
+        return [0.0] * len(texts_a)
+    # rows are L2-normalised, so a row-wise dot product is the cosine
+    dots = matrix[0::2].multiply(matrix[1::2]).sum(axis=1)
+    return np.minimum(np.asarray(dots).ravel(), 1.0).tolist()
+
+
+_model_lock = threading.Lock()
 
 
 @lru_cache(maxsize=2)
-def _load_semantic_model(model_name: str):
-    """Cached model load — reused across calls/pipeline runs instead of being
-    reloaded from disk on every compute_similarity() invocation."""
+def _cached_semantic_model(model_name: str):
     from sentence_transformers import SentenceTransformer
     return SentenceTransformer(model_name)
 
 
-def _semantic_cosine(texts: List[str], model_name: str = DEFAULT_CONFIG.semantic_model_name) -> List[List[float]]:
-    from sklearn.metrics.pairwise import cosine_similarity
+def _load_semantic_model(model_name: str):
+    """Cached model load; the lock stops concurrent jobs loading it twice."""
+    with _model_lock:
+        return _cached_semantic_model(model_name)
+
+
+def _semantic_pair_cosine(
+    texts_a: Sequence[str], texts_b: Sequence[str], model_name: str = DEFAULT_CONFIG.semantic_model_name
+) -> List[float]:
+    """Embedding cosine of texts_a[i] with texts_b[i]."""
+    import numpy as np
+
+    index: Dict[str, int] = {}
+    rows_a = [index.setdefault(text, len(index)) for text in texts_a]
+    rows_b = [index.setdefault(text, len(index)) for text in texts_b]
     model = _load_semantic_model(model_name)
-    embeddings = model.encode(texts, convert_to_numpy=True)
-    return cosine_similarity(embeddings).tolist()
+    emb = np.asarray(model.encode(list(index), convert_to_numpy=True, batch_size=64), dtype=np.float32)
+    emb = emb / np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-12)
+    dots = np.einsum("ij,ij->i", emb[rows_a], emb[rows_b])
+    return np.clip(dots, -1.0, 1.0).tolist()
 
 
 def compute_similarity(
@@ -61,41 +97,35 @@ def compute_similarity(
     semantic: bool = True,
     config: AnalysisConfig = DEFAULT_CONFIG,
 ) -> List[SimilarityResult]:
-    results: List[SimilarityResult] = []
-
-    all_texts: List[str] = []
-    pairs: List[Tuple[int, int, object, object]] = []
-
+    pairs = []
     for ci, (chunk, sources) in enumerate(zip(chunks, sources_per_chunk)):
         for source in sources:
             candidate = source.abstract or source.title
-            if not candidate.strip():
-                continue
-            all_texts.append(chunk.text)
-            all_texts.append(candidate)
-            pairs.append((ci, len(all_texts) - 2, chunk, source))
+            if candidate.strip():
+                pairs.append((ci, chunk, source, candidate))
 
-    if not all_texts:
-        return results
+    if not pairs:
+        return []
 
-    tfidf_matrix = _tfidf_cosine(all_texts)
+    chunk_texts = [p[1].text for p in pairs]
+    candidates = [p[3] for p in pairs]
 
+    lexical = _tfidf_pair_cosine(chunk_texts, candidates)
     if semantic:
-        sem_matrix = _semantic_cosine(all_texts, config.semantic_model_name)
+        semantic_scores = _semantic_pair_cosine(chunk_texts, candidates, config.semantic_model_name)
     else:
-        sem_matrix = [[0.0] * len(all_texts)] * len(all_texts)
+        semantic_scores = [0.0] * len(pairs)
 
-    for ci, idx_a, chunk, source in pairs:
-        idx_b = idx_a + 1
-        lex = float(tfidf_matrix[idx_a][idx_b])
-        ngram = _ngram_overlap(chunk.text, all_texts[idx_b], config.ngram_size)
-        sem = float(sem_matrix[idx_a][idx_b]) if semantic else 0.0
+    grams = {text: _get_ngrams(text, config.ngram_size) for text in set(chunk_texts).union(candidates)}
+
+    results: List[SimilarityResult] = []
+    for (ci, chunk, source, candidate), lex, sem in zip(pairs, lexical, semantic_scores):
+        ngram = _overlap(grams[chunk.text], grams[candidate])
         combined = (
             config.weight_lexical * lex
             + config.weight_ngram * ngram
             + config.weight_semantic * sem
         )
-
         results.append(SimilarityResult(
             chunk_text=chunk.text,
             source_title=source.title,
@@ -103,8 +133,8 @@ def compute_similarity(
             source_abstract=source.abstract,
             lexical_score=round(lex, 4),
             ngram_score=round(ngram, 4),
-            semantic_score=round(sem, 4),
-            combined_score=round(combined, 4),
+            semantic_score=round(float(sem), 4),
+            combined_score=round(float(combined), 4),
             chunk_index=ci,
         ))
 

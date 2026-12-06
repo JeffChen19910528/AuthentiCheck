@@ -1,6 +1,9 @@
+import re
 import textwrap
 from dataclasses import dataclass, field
+from html import escape
 from typing import List
+from urllib.parse import urlsplit
 
 from i18n.translations import t, risk_explanation_key
 
@@ -35,6 +38,26 @@ class Report:
     matches: List[ReportMatch]
     final_verdict: str
     lang: str = field(default="en")
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _clean_text(value: str) -> str:
+    """Strip control characters (incl. terminal escape sequences) from text
+    that originates in uploaded files or third-party APIs."""
+    return _CONTROL_CHARS.sub("", value or "")
+
+
+def _safe_url(url: str) -> str:
+    """Only http(s) links may become clickable; anything else (javascript:,
+    data:, ...) is dropped."""
+    url = _clean_text(url).strip()
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    return url if parts.scheme.lower() in ("http", "https") and parts.netloc else ""
 
 
 def _analyze_match(match_pct: float, has_citation: bool, semantic_score: float, lang: str = "en") -> str:
@@ -72,7 +95,9 @@ def build_report(
     seen_sources = set()
     matches: List[ReportMatch] = []
 
-    for res in similarity_results[:_TOP_MATCHES]:
+    for res in similarity_results:
+        if len(matches) >= _TOP_MATCHES:
+            break
         key = res.source_title.lower().strip()
         if key in seen_sources:
             continue
@@ -84,9 +109,9 @@ def build_report(
 
         action = _action_for_match(has_citation, res.semantic_score)
         matches.append(ReportMatch(
-            chunk_text=res.chunk_text,
-            source_title=res.source_title,
-            source_url=res.source_url,
+            chunk_text=_clean_text(res.chunk_text),
+            source_title=_clean_text(res.source_title),
+            source_url=_safe_url(res.source_url),
             match_pct=round(res.combined_score * 100, 1),
             has_citation=has_citation,
             analysis=analysis,
@@ -99,7 +124,7 @@ def build_report(
     explanation = t(lang, risk_explanation_key(metrics.risk_level))
 
     return Report(
-        document_title=document_title,
+        document_title=_clean_text(document_title),
         overall_similarity_pct=metrics.overall_similarity_pct,
         risk_level=metrics.risk_level,
         risk_explanation=explanation,
@@ -180,15 +205,22 @@ def render_html(report: Report, lang: str = "") -> str:
     emoji = _RISK_EMOJI.get(report.risk_level, "")
     risk_display = t(_lang, f"risk_level_{report.risk_level.lower()}")
 
-    match_cards = ""
+    cards = []
     for i, m in enumerate(report.matches, 1):
         cited_tag = t(_lang, "tag_cited") if m.has_citation else t(_lang, "tag_uncited")
         location = t(_lang, "label_paragraph", n=m.chunk_index + 1)
         action_css = _ACTION_CSS.get(m.action, "action-cite")
         action_icon = _ACTION_ICON.get(m.action, "📌")
         action_text = t(_lang, f"action_{m.action}")
-        chunk_html = m.chunk_text.replace("<", "&lt;").replace(">", "&gt;")
-        match_cards += f"""
+        # Everything from the uploaded document or external APIs is escaped here.
+        title_html = escape(m.source_title)
+        url = _safe_url(m.source_url)
+        if url:
+            source_html = f'<a href="{escape(url)}" target="_blank" rel="noopener noreferrer">{title_html}</a>'
+        else:
+            source_html = title_html
+        chunk_html = escape(m.chunk_text)
+        cards.append(f"""
         <div class="match-card {action_css}">
           <div class="match-header">
             <span class="match-num">#{i}</span>
@@ -198,7 +230,7 @@ def render_html(report: Report, lang: str = "") -> str:
           </div>
           <div class="match-source">
             <strong>{t(_lang, 'label_source')}:</strong>
-            <a href="{m.source_url}" target="_blank">{m.source_title}</a>
+            {source_html}
           </div>
           <div class="match-passage">
             <div class="passage-label">{t(_lang, 'label_your_text')}:</div>
@@ -209,12 +241,14 @@ def render_html(report: Report, lang: str = "") -> str:
             {action_icon} <strong>{t(_lang, 'label_action_required')}:</strong> {action_text}
           </div>
         </div>
-        """
+        """)
 
+    match_cards = "".join(cards)
     return f"""<!DOCTYPE html>
 <html lang="{html_lang_attr}">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>AuthentiCheck Report</title>
 <style>
   body {{ font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'Noto Sans JP', Meiryo, Arial, sans-serif; margin: 40px; color: #222; max-width: 960px; }}
@@ -253,7 +287,7 @@ def render_html(report: Report, lang: str = "") -> str:
 <body>
 <h1>{t(_lang, 'report_title')}</h1>
 <div class="summary">
-  <p><strong>{t(_lang, 'label_document')}:</strong> {report.document_title}</p>
+  <p><strong>{t(_lang, 'label_document')}:</strong> {escape(report.document_title)}</p>
   <p><strong>{t(_lang, 'label_overall_sim')}:</strong> {report.overall_similarity_pct:.1f}%</p>
   <p><strong>{t(_lang, 'label_risk_level')}:</strong> <span class="risk-{report.risk_level}">{emoji} {risk_display}</span></p>
   <p><strong>{t(_lang, 'label_high_sim_ratio')}:</strong> {report.high_similarity_ratio * 100:.1f}%</p>

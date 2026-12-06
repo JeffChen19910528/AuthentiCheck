@@ -1,24 +1,15 @@
+import json
 import sys
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 from retrieval.source_retriever import (
     _query_semantic_scholar,
     _query_arxiv,
     _query_crossref,
     _extract_keywords,
+    _load_keybert_model,
     retrieve_sources,
     SourceResult,
 )
-
-
-def _mock_response(json_data=None, text_data=None, status=200):
-    resp = MagicMock()
-    resp.status_code = status
-    resp.raise_for_status = MagicMock()
-    if json_data is not None:
-        resp.json.return_value = json_data
-    if text_data is not None:
-        resp.text = text_data
-    return resp
 
 
 SS_RESPONSE = {
@@ -58,9 +49,9 @@ CROSSREF_RESPONSE = {
 }
 
 
-@patch("retrieval.source_retriever.requests.get")
+@patch("retrieval.source_retriever._http_get")
 def test_semantic_scholar_returns_results(mock_get):
-    mock_get.return_value = _mock_response(json_data=SS_RESPONSE)
+    mock_get.return_value = json.dumps(SS_RESPONSE)
     results = _query_semantic_scholar("deep learning", limit=5)
     assert len(results) == 1
     assert results[0].title == "Deep Learning for NLP"
@@ -68,18 +59,18 @@ def test_semantic_scholar_returns_results(mock_get):
     assert "doi.org" in results[0].url
 
 
-@patch("retrieval.source_retriever.requests.get")
+@patch("retrieval.source_retriever._http_get")
 def test_arxiv_returns_results(mock_get):
-    mock_get.return_value = _mock_response(text_data=ARXIV_RESPONSE)
+    mock_get.return_value = ARXIV_RESPONSE
     results = _query_arxiv("attention", limit=5)
     assert len(results) == 1
     assert results[0].title == "Attention Is All You Need"
     assert results[0].source_api == "arXiv"
 
 
-@patch("retrieval.source_retriever.requests.get")
+@patch("retrieval.source_retriever._http_get")
 def test_crossref_returns_results(mock_get):
-    mock_get.return_value = _mock_response(json_data=CROSSREF_RESPONSE)
+    mock_get.return_value = json.dumps(CROSSREF_RESPONSE)
     results = _query_crossref("transformer", limit=5)
     assert len(results) == 1
     assert results[0].title == "Transformer Models"
@@ -87,7 +78,7 @@ def test_crossref_returns_results(mock_get):
     assert results[0].source_api == "CrossRef"
 
 
-@patch("retrieval.source_retriever.requests.get", side_effect=Exception("network error"))
+@patch("retrieval.source_retriever._http_get", side_effect=Exception("network error"))
 def test_api_failure_returns_empty(mock_get):
     assert _query_semantic_scholar("test") == []
     assert _query_arxiv("test") == []
@@ -108,8 +99,10 @@ def test_retrieve_sources_deduplicates(mock_cr, mock_ax, mock_ss):
 
 
 def test_extract_keywords_fallback():
-    # keybert is imported inside _extract_keywords; force ImportError via sys.modules
+    # keybert is imported lazily by the cached loader; force ImportError
+    _load_keybert_model.cache_clear()
     with patch.dict(sys.modules, {"keybert": None}):
         keywords = _extract_keywords("deep learning transformer attention mechanism", top_n=3)
     assert len(keywords) <= 3
     assert all(isinstance(k, str) for k in keywords)
+    _load_keybert_model.cache_clear()

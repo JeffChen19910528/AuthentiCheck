@@ -33,10 +33,16 @@ def compute_metrics(
 
     adj_map = {a.chunk_index: a for a in citation_adjustments}
 
-    scores = [r.combined_score for r in similarity_results]
+    # A chunk has one result per candidate source, each with its own modifier.
+    # adjust_for_citations() returns them aligned with the results; a lookup by
+    # chunk_index alone would let one source's modifier overwrite another's.
+    aligned = len(citation_adjustments) == len(similarity_results) and all(
+        a.chunk_index == r.chunk_index for a, r in zip(citation_adjustments, similarity_results)
+    )
+    per_result = citation_adjustments if aligned else [adj_map.get(r.chunk_index) for r in similarity_results]
+
     adjusted_scores = []
-    for r in similarity_results:
-        adj = adj_map.get(r.chunk_index)
+    for r, adj in zip(similarity_results, per_result):
         mod = adj.risk_modifier if adj else 0.0
         adjusted_scores.append(min(1.0, max(0.0, r.combined_score + mod)))
 

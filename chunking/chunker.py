@@ -1,6 +1,6 @@
 import re
 from dataclasses import dataclass
-from typing import List
+from typing import List, Tuple
 
 
 @dataclass
@@ -32,7 +32,7 @@ def chunk_by_sentences(text: str, window: int = 3, step: int = 1) -> List[Chunk]
 
     for i in range(0, len(sentences) - window + 1, step):
         group = sentences[i : i + window]
-        chunk_text = " ".join(group)
+        chunk_text = " ".join(" ".join(group).split())
         start = sent_positions[i][0]
         end = sent_positions[min(i + window - 1, len(sent_positions) - 1)][1]
         chunks.append(Chunk(text=chunk_text, char_start=start, char_end=end, chunk_index=len(chunks)))
@@ -42,6 +42,24 @@ def chunk_by_sentences(text: str, window: int = 3, step: int = 1) -> List[Chunk]
         chunks.append(Chunk(text=chunk_text, char_start=0, char_end=len(text), chunk_index=0))
 
     return chunks
+
+
+def _split_long(para: str, max_chars: int = 2000) -> List[Tuple[int, int]]:
+    """Cut an oversized paragraph (e.g. a whole PDF page) into spans of at most
+    about max_chars at sentence boundaries. Linear in len(para)."""
+    spans: List[Tuple[int, int]] = []
+    start = 0
+    last_break = None
+    for m in _SENTENCE_END.finditer(para):
+        if m.start() - start > max_chars and last_break is not None:
+            spans.append((start, last_break[0]))
+            start = last_break[1]
+        last_break = (m.start(), m.end()) if m.start() > start else None
+    if len(para) - start > max_chars and last_break is not None:
+        spans.append((start, last_break[0]))
+        start = last_break[1]
+    spans.append((start, len(para)))
+    return spans
 
 
 def chunk_by_paragraphs(text: str) -> List[Chunk]:
@@ -55,7 +73,13 @@ def chunk_by_paragraphs(text: str) -> List[Chunk]:
             continue
         start = text.find(para, offset)
         end = start + len(para)
-        chunks.append(Chunk(text=para, char_start=start, char_end=end, chunk_index=len(chunks)))
+        for piece_start, piece_end in _split_long(para):
+            chunks.append(Chunk(
+                text=para[piece_start:piece_end],
+                char_start=start + piece_start,
+                char_end=start + piece_end,
+                chunk_index=len(chunks),
+            ))
         offset = end
     return chunks
 

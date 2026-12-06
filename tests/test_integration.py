@@ -3,7 +3,6 @@ Full pipeline integration test — no real files, no real API calls, no GPU.
 Mocks: document parser, source retrieval APIs, and SentenceTransformer.
 """
 from unittest.mock import patch, MagicMock
-import numpy as np
 
 from ingestion.document_parser import ParsedDocument
 from retrieval.source_retriever import SourceResult
@@ -53,19 +52,12 @@ FAKE_SOURCES = [
 ]
 
 
-def _fake_semantic_cosine(texts, model_name=None):
-    n = len(texts)
-    mat = [[0.0] * n for _ in range(n)]
-    for i in range(n):
-        mat[i][i] = 1.0
-        if i + 1 < n:
-            mat[i][i + 1] = 0.65
-            mat[i + 1][i] = 0.65
-    return mat
+def _fake_semantic_cosine(texts_a, texts_b, model_name=None):
+    return [0.65] * len(texts_a)
 
 
 @patch("retrieval.source_retriever.retrieve_sources")
-@patch("similarity.engine._semantic_cosine", side_effect=_fake_semantic_cosine)
+@patch("similarity.engine._semantic_pair_cosine", side_effect=_fake_semantic_cosine)
 def test_full_pipeline_produces_report(mock_sem, mock_retrieve):
     mock_retrieve.return_value = FAKE_SOURCES
 

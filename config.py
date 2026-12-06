@@ -36,7 +36,26 @@ class AnalysisConfig:
 
     # retrieval.source_retriever
     top_n_sources: int = 5
-    retrieval_max_workers: int = 4
+    retrieval_max_workers: int = 8
+    # Overlapping sentence chunks share one source query per group of this size.
+    query_group_size: int = 3
+    # Upper bound on source queries per document (0 = unlimited). Longer
+    # documents widen the group instead of issuing more requests.
+    max_queries: int = 150
+
+    # resource limits — inputs beyond these are rejected (DoS protection)
+    max_upload_mb: int = 20
+    max_pdf_pages: int = 500
+    max_text_chars: int = 1_500_000
+    max_docx_uncompressed_mb: int = 100
+    max_docx_entries: int = 5000
+    max_chunks: int = 6000
+
+    # web UI job handling
+    job_workers: int = 2
+    job_queue_size: int = 20
+    job_ttl_seconds: int = 24 * 3600
+    max_stored_jobs: int = 500
 
 
 DEFAULT_CONFIG = AnalysisConfig()

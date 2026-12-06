@@ -30,11 +30,15 @@ def find_common_phrases(text: str) -> List[dict]:
     ]
 
 
+_PARAGRAPH_BREAK = re.compile(r"\n(?:[^\S\n]*\n)+")
+
+
 def normalize(text: str) -> str:
-    text = re.sub(r"\s+", " ", text)
+    """Collapse whitespace and drop non-ASCII, keeping blank-line paragraph
+    breaks (the paragraph chunking strategy depends on them)."""
     text = re.sub(r"[^\x00-\x7F]+", " ", text)
-    text = text.strip()
-    return text
+    paragraphs = (" ".join(p.split()) for p in _PARAGRAPH_BREAK.split(text))
+    return "\n\n".join(p for p in paragraphs if p)
 
 
 def clean(body_text: str) -> CleanedText:

@@ -8,18 +8,26 @@ Drop any PDF or DOCX into the  input/  folder.
 Reports are saved to  output/  and the original file moves to  processed/
 """
 
+import logging
+import queue
+import shutil
 import sys
 import time
-import shutil
 from pathlib import Path
 
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
+from core.pipeline import STAGE_COMPLETE, STAGE_ORDER, STAGE_RETRIEVE_PROGRESS, run_pipeline
+from i18n.translations import t
+
 INPUT_DIR = Path("input")
 OUTPUT_DIR = Path("output")
 PROCESSED_DIR = Path("processed")
 SUPPORTED = {".pdf", ".docx"}
+LANG = "zh-TW"
+
+log = logging.getLogger("authenticheck.watch")
 
 
 def _setup_dirs():
@@ -27,58 +35,63 @@ def _setup_dirs():
         d.mkdir(exist_ok=True)
 
 
-def analyze(file_path: Path):
-    from ingestion.document_parser import parse
-    from preprocessing.text_cleaner import clean
-    from chunking.chunker import chunk
-    from retrieval.source_retriever import retrieve_sources
-    from similarity.engine import compute_similarity
-    from citation.citation_checker import adjust_for_citations
-    from scoring.scorer import compute_metrics
-    from report.generator import build_report, render_html
+def _unused_path(path: Path) -> Path:
+    """path, or path with a numeric suffix, so nothing is ever overwritten."""
+    candidate, n = path, 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
+        n += 1
+    return candidate
 
+
+def _is_candidate(path: Path) -> bool:
+    # symlinks are skipped so a link cannot pull in a file from elsewhere
+    return path.suffix.lower() in SUPPORTED and path.is_file() and not path.is_symlink()
+
+
+def _wait_until_stable(path: Path, interval: float = 1.0, timeout: float = 120.0) -> bool:
+    """Wait until the file stops growing (a copy into the folder has finished)."""
+    deadline = time.monotonic() + timeout
+    last = -1
+    while time.monotonic() < deadline:
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return False
+        if size > 0 and size == last:
+            return True
+        last = size
+        time.sleep(interval)
+    return False
+
+
+def _progress(stage: str, current: int, total: int) -> None:
+    if stage == STAGE_RETRIEVE_PROGRESS:
+        sys.stdout.write(f"\r        chunk {current}/{total}")
+        sys.stdout.flush()
+        if current == total:
+            print()
+    elif stage != STAGE_COMPLETE:
+        print(f"  [{STAGE_ORDER.index(stage) + 1}/{len(STAGE_ORDER)}] {t(LANG, stage)}...")
+
+
+def analyze(file_path: Path):
     print(f"\n{'='*60}")
     print(f"  新檔案偵測到：{file_path.name}")
     print(f"{'='*60}")
 
     try:
-        print("  [1/7] 解析文件...")
-        doc = parse(str(file_path))
+        result = run_pipeline(str(file_path), fmt="html", lang=LANG, on_progress=_progress)
 
-        print("  [2/7] 前處理文字...")
-        cleaned = clean(doc.body)
+        out_path = _unused_path(OUTPUT_DIR / f"{file_path.stem}_report.html")
+        out_path.write_text(result.content, encoding="utf-8")
 
-        print("  [3/7] 切分段落...")
-        chunks = chunk(cleaned.cleaned, strategy="sentences")
-        print(f"        → {len(chunks)} chunks")
-
-        print("  [4/7] 查詢學術資料庫...")
-        sources_per_chunk = []
-        for i, c in enumerate(chunks):
-            sys.stdout.write(f"\r        chunk {i+1}/{len(chunks)}")
-            sys.stdout.flush()
-            sources_per_chunk.append(retrieve_sources(c.text, top_n=5))
-        print()
-
-        print("  [5/7] 計算相似度...")
-        sim_results = compute_similarity(chunks, sources_per_chunk, semantic=True)
-
-        print("  [6/7] 引用意識分析...")
-        adj = adjust_for_citations(sim_results, cleaned.cleaned, chunks)
-
-        print("  [7/7] 產出報告...")
-        metrics = compute_metrics(sim_results, adj)
-        report = build_report(doc.title or file_path.stem, metrics, sim_results, adj)
-
-        html_content = render_html(report)
-        out_path = OUTPUT_DIR / f"{file_path.stem}_report.html"
-        out_path.write_text(html_content, encoding="utf-8")
-
-        dest = PROCESSED_DIR / file_path.name
+        dest = _unused_path(PROCESSED_DIR / file_path.name)
         shutil.move(str(file_path), str(dest))
 
+        report = result.report
         risk_icon = {"Low": "🟢", "Medium": "🟡", "High": "🔴"}.get(report.risk_level, "")
-        print(f"\n  完成！")
+        print("\n  完成！")
         print(f"  風險等級  : {risk_icon} {report.risk_level}")
         print(f"  整體相似度: {report.overall_similarity_pct:.1f}%")
         print(f"  報告位置  : {out_path}")
@@ -86,46 +99,28 @@ def analyze(file_path: Path):
 
     except Exception as e:
         print(f"\n  [錯誤] 分析失敗：{e}")
-        import traceback
-        traceback.print_exc()
+        log.exception("analysis of %s failed", file_path.name)
 
 
 class _Handler(FileSystemEventHandler):
-    def __init__(self):
-        self._processing = set()
+    """Only enqueues: analysing inside the callback would block the observer."""
+
+    def __init__(self, pending: "queue.Queue[Path]"):
+        super().__init__()
+        self._pending = pending
 
     def on_created(self, event):
-        if event.is_directory:
-            return
-        path = Path(event.src_path)
-        if path.suffix.lower() not in SUPPORTED:
-            return
-        if path in self._processing:
-            return
-        self._processing.add(path)
-        # brief delay to ensure the file is fully written
-        time.sleep(1.5)
-        if path.exists():
-            analyze(path)
-        self._processing.discard(path)
+        if not event.is_directory:
+            self._pending.put(Path(event.src_path))
 
     def on_moved(self, event):
         # also handle files moved/copied into the folder
-        if event.is_directory:
-            return
-        path = Path(event.dest_path)
-        if path.suffix.lower() not in SUPPORTED:
-            return
-        if path in self._processing:
-            return
-        self._processing.add(path)
-        time.sleep(1.5)
-        if path.exists():
-            analyze(path)
-        self._processing.discard(path)
+        if not event.is_directory:
+            self._pending.put(Path(event.dest_path))
 
 
 def main():
+    logging.basicConfig(level=logging.INFO)
     _setup_dirs()
     print("AuthentiCheck — 熱資料夾監控模式")
     print(f"  監控資料夾 : {INPUT_DIR.resolve()}")
@@ -134,21 +129,24 @@ def main():
     print("\n將 PDF 或 DOCX 檔案丟入 input/ 資料夾，程式將自動分析。")
     print("按 Ctrl+C 停止。\n")
 
-    # process any files already in input/ on startup
-    existing = [f for f in INPUT_DIR.iterdir() if f.suffix.lower() in SUPPORTED]
-    if existing:
-        print(f"  偵測到 {len(existing)} 個已存在的檔案，開始處理...\n")
-        for f in existing:
-            analyze(f)
-
-    handler = _Handler()
+    pending: "queue.Queue[Path]" = queue.Queue()
     observer = Observer()
-    observer.schedule(handler, str(INPUT_DIR), recursive=False)
+    observer.schedule(_Handler(pending), str(INPUT_DIR), recursive=False)
     observer.start()
+
+    # process any files already in input/ on startup
+    for f in INPUT_DIR.iterdir():
+        pending.put(f)
 
     try:
         while True:
-            time.sleep(1)
+            try:
+                path = pending.get(timeout=1)
+            except queue.Empty:
+                continue
+            # duplicate events are harmless: the file is gone once processed
+            if _is_candidate(path) and _wait_until_stable(path):
+                analyze(path)
     except KeyboardInterrupt:
         observer.stop()
         print("\n監控已停止。")

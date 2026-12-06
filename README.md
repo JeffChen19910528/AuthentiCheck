@@ -108,7 +108,7 @@ python main.py --help
 | **Windows** | 雙擊 `start.bat`，或執行 `python start.py` |
 | **macOS / Linux** | `chmod +x start.sh && ./start.sh`，或 `python3 start.py` |
 
-- 自動終止已佔用 port 5000 的舊實例，避免重複執行
+- 自動終止 port 5000 上的舊 AuthentiCheck 實例；若該 port 被其他程式或系統保留（Windows 常見），自動改用 8000 等備用 port
 - 伺服器就緒後自動開啟瀏覽器
 - `Ctrl+C` 停止伺服器
 
@@ -126,7 +126,31 @@ python main.py --help
 python app.py
 ```
 
-開啟瀏覽器前往 `http://localhost:5000`，上傳檔案後即可透過網頁查看互動式 HTML 報告。
+開啟瀏覽器前往啟動訊息顯示的網址（預設 `http://127.0.0.1:5000`，可用環境變數 `AUTHENTICHECK_PORT` 指定），上傳檔案後即可透過網頁查看互動式 HTML 報告。
+
+---
+
+## 安全性與資源限制
+
+網頁介面只監聽 `127.0.0.1`，沒有帳號系統，**請勿直接暴露到網路上**。
+
+| 防護 | 說明 |
+|------|------|
+| 輸出跳脫 | 文件內容與外部 API 回傳資料一律 HTML 跳脫，只允許 `http(s)` 連結，並設定 CSP |
+| 跨站請求 | 拒絕跨來源 POST（CSRF）與未知的 `Host`（DNS rebinding）；其他主機名稱可用 `AUTHENTICHECK_ALLOWED_HOSTS` 加入 |
+| 上傳限制 | 20 MB、PDF 500 頁、150 萬字元、DOCX 解壓後 100 MB；檢查檔案實際內容 |
+| 併發限制 | 同時分析 2 件、排隊 20 件，超過回應 429 |
+| 資料保存 | 上傳檔分析後即刪除；報告以不可猜測的 ID 存取，逾 24 小時或超過 500 筆的舊工作會在新工作建立時清除 |
+
+限制值集中在 `config.py`。
+
+> **隱私提醒：** 分析時會將從文件抽出的關鍵字（抽不出時為段落開頭文字）送往 Semantic Scholar、arXiv、CrossRef。
+
+## 效能與取捨
+
+- 相似度只計算實際需要的（段落, 來源）配對，時間與記憶體隨文件長度線性成長。
+- 句子切分的相鄰段落高度重疊，因此每 3 段共用一次來源查詢，每份文件最多 150 次（`query_group_size`、`max_queries`）。想提高召回率可調整這兩項，代價是更多 API 請求與時間。
+- 每個 API 主機有速率限制；連續失敗時暫時略過 30 秒。
 
 ---
 
@@ -175,12 +199,19 @@ HTML 報告中，每張比對卡片以不同顏色背景標示風險程度，讓
 
 ```
 AuthentiCheck/
-├── start.py                       # 跨平台一鍵啟動腳本（殺舊實例 + 開瀏覽器）
+├── start.py                       # 跨平台一鍵啟動腳本（替換舊實例 + 開瀏覽器）
 ├── start.bat                      # Windows 雙擊捷徑
 ├── start.sh                       # macOS / Linux 捷徑
 ├── watch.py                       # 熱資料夾監控（自動批次處理）
 ├── main.py                        # CLI 入口（支援自動偵測 input/）
-├── app.py                         # Flask 網頁介面
+├── app.py                         # Flask 網頁介面（以 waitress 提供服務）
+├── config.py                      # 分析參數與資源限制
+├── core/
+│   ├── pipeline.py                # 共用分析流程（CLI / 網頁 / 監控）
+│   ├── job_store.py               # 網頁工作狀態（有上限、自動過期）
+│   ├── job_queue.py               # 固定數量的分析工作執行緒
+│   ├── errors.py                  # 可安全顯示給使用者的錯誤
+│   └── net.py                     # 本機 port 選擇
 ├── requirements.txt
 ├── i18n/
 │   ├── __init__.py
@@ -216,6 +247,7 @@ AuthentiCheck/
 │   ├── test_scoring.py            # 評分與風險分類測試
 │   ├── test_report.py             # 報告產生測試
 │   ├── test_i18n.py               # 多語系翻譯與報告輸出測試
+│   ├── test_security.py           # 安全性與效能回歸測試
 │   └── test_integration.py        # 完整流程整合測試
 └── run_tests.py                   # 一鍵執行所有測試
 ```

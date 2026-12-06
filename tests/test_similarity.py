@@ -1,5 +1,4 @@
 from unittest.mock import patch
-import numpy as np
 from similarity.engine import compute_similarity, _get_ngrams, _ngram_overlap, SimilarityResult
 from chunking.chunker import Chunk
 from retrieval.source_retriever import SourceResult
@@ -19,13 +18,8 @@ SOURCE_A = _source("Transformers Paper", "Transformer architectures enable power
 SOURCE_B = _source("NLP Survey", "Natural language processing uses deep neural networks.")
 
 
-def _mock_semantic(texts, model_name=None):
-    n = len(texts)
-    mat = np.eye(n, dtype=float)
-    for i in range(0, n - 1, 2):
-        mat[i][i + 1] = 0.7
-        mat[i + 1][i] = 0.7
-    return mat.tolist()
+def _mock_semantic(texts_a, texts_b, model_name=None):
+    return [0.7] * len(texts_a)
 
 
 def test_ngrams_basic():
@@ -57,7 +51,7 @@ def test_ngram_overlap_partial():
     assert 0.0 < score < 1.0
 
 
-@patch("similarity.engine._semantic_cosine")
+@patch("similarity.engine._semantic_pair_cosine")
 def test_compute_similarity_returns_results(mock_sem):
     mock_sem.side_effect = _mock_semantic
     chunks = [CHUNK_A]
@@ -67,7 +61,7 @@ def test_compute_similarity_returns_results(mock_sem):
     assert all(isinstance(r, SimilarityResult) for r in results)
 
 
-@patch("similarity.engine._semantic_cosine")
+@patch("similarity.engine._semantic_pair_cosine")
 def test_results_sorted_descending(mock_sem):
     mock_sem.side_effect = _mock_semantic
     chunks = [CHUNK_A, CHUNK_B]
