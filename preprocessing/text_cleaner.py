@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import List
 
 from citation.patterns import find_citation_spans
+from preprocessing.language import fold_compatibility, remove_wide_spaces
 
 _COMMON_ACADEMIC = re.compile(
     r"\b(in this (paper|study|work|article)|as shown in|it is (well[- ]known|widely|commonly)|"
@@ -31,13 +32,15 @@ def find_common_phrases(text: str) -> List[dict]:
 
 
 _PARAGRAPH_BREAK = re.compile(r"\n(?:[^\S\n]*\n)+")
+# control, zero-width, bidi-override and soft-hyphen characters
+_INVISIBLE = re.compile("[\x00-\x08\x0e-\x1b\x7f-\x84\x86-\x9f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\ufffd]")
 
 
 def normalize(text: str) -> str:
-    """Collapse whitespace and drop non-ASCII, keeping blank-line paragraph
-    breaks (the paragraph chunking strategy depends on them)."""
-    text = re.sub(r"[^\x00-\x7F]+", " ", text)
-    paragraphs = (" ".join(p.split()) for p in _PARAGRAPH_BREAK.split(text))
+    """Collapse whitespace and drop invisible characters, keeping text in any
+    language and blank-line paragraph breaks (paragraph chunking needs them)."""
+    text = fold_compatibility(_INVISIBLE.sub("", text))
+    paragraphs = (remove_wide_spaces(" ".join(p.split())) for p in _PARAGRAPH_BREAK.split(text))
     return "\n\n".join(p for p in paragraphs if p)
 
 

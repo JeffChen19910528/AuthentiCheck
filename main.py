@@ -79,6 +79,9 @@ def auto_detect_input() -> str:
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     parser = argparse.ArgumentParser(
         description="AuthentiCheck — Academic plagiarism risk detector"
     )

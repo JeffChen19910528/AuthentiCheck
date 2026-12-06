@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from config import DEFAULT_CONFIG
 from core.errors import AnalysisError
+from preprocessing.language import fold_compatibility, visual_length
 
 
 @dataclass
@@ -20,7 +21,11 @@ class ParsedDocument:
 # Horizontal whitespace only around the heading: a "\s*" that can cross
 # newlines backtracks quadratically on long runs of blank lines (ReDoS).
 _REF_HEADERS = re.compile(
-    r"^[^\S\n]*(references|bibliography|works cited|reference list)[^\S\n]*$",
+    r"^[^\S\n]*"
+    r"(?:[0-9一二三四五六七八九十壹貳參肆伍陸柒捌玖拾]{1,3}[、.．][^\S\n]*)?"  # section number
+    r"(references|bibliography|works cited|reference list"
+    r"|(?:參[^\S\n]*考|参[^\S\n]*考|引[^\S\n]*用)[^\S\n]*(?:文[^\S\n]*[獻献]|書[^\S\n]*目|资料|資料))"
+    r"[^\S\n]*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -92,14 +97,14 @@ def parse_pdf(path: str) -> ParsedDocument:
     finally:
         doc.close()
 
-    full_text = "\n".join(pages)
+    full_text = fold_compatibility("\n".join(pages))
     body_and_refs, references = _split_references(full_text)
     abstract, _ = _extract_abstract(body_and_refs)
 
     title = ""
     for line in full_text.splitlines():
         line = line.strip()
-        if 10 < len(line) < 200 and not line.lower().startswith("abstract"):
+        if 10 < visual_length(line) and len(line) < 200 and not line.lower().startswith("abstract"):
             title = line
             break
 
@@ -130,7 +135,7 @@ def parse_docx(path: str) -> ParsedDocument:
     if not title:
         for line in full_text.splitlines():
             line = line.strip()
-            if 10 < len(line) < 200:
+            if 10 < visual_length(line) and len(line) < 200:
                 title = line
                 break
 

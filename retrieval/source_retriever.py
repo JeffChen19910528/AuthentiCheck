@@ -27,6 +27,7 @@ import requests
 from defusedxml import ElementTree as ET
 
 from config import AnalysisConfig, DEFAULT_CONFIG
+from preprocessing.language import cjk_keywords, is_cjk_text
 
 log = logging.getLogger(__name__)
 
@@ -154,7 +155,15 @@ def _fallback_keywords(text: str, top_n: int) -> List[str]:
 
 
 def _extract_keywords_batch(texts: List[str], top_n: int = 5) -> List[List[str]]:
-    """Keywords for many texts with a single model pass."""
+    """Keywords for many texts. KeyBERT splits on spaces, so Chinese and
+    Japanese passages use a character-class heuristic instead."""
+    cjk = [is_cjk_text(text) for text in texts]
+    latin = iter(_latin_keywords_batch([t for t, c in zip(texts, cjk) if not c], top_n))
+    return [cjk_keywords(t, top_n) if c else next(latin) for t, c in zip(texts, cjk)]
+
+
+def _latin_keywords_batch(texts: List[str], top_n: int) -> List[List[str]]:
+    """Keywords for many space-delimited texts with a single model pass."""
     model = _load_keybert_model() if texts else None
     if model is not None:
         try:

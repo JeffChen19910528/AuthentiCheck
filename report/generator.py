@@ -6,6 +6,7 @@ from typing import List
 from urllib.parse import urlsplit
 
 from i18n.translations import t, risk_explanation_key
+from preprocessing.language import is_cjk_text
 
 
 _RISK_EMOJI = {"Low": "🟢", "Medium": "🟡", "High": "🔴"}
@@ -162,7 +163,9 @@ def render_text(report: Report, lang: str = "") -> str:
         cited_tag = t(_lang, "tag_cited_bracket") if m.has_citation else t(_lang, "tag_uncited_bracket")
         location = t(_lang, "label_paragraph", n=m.chunk_index + 1)
         action_text = t(_lang, f"action_{m.action}")
-        wrapped_chunk = textwrap.fill(m.chunk_text, width=66, initial_indent="     | ", subsequent_indent="     | ")
+        # CJK characters occupy two terminal columns
+        width = 38 if is_cjk_text(m.chunk_text) else 66
+        wrapped_chunk = textwrap.fill(m.chunk_text, width=width, initial_indent="     | ", subsequent_indent="     | ")
         lines += [
             f"  [{i}] {t(_lang, 'label_location')}: {location}  |  {t(_lang, 'label_match_pct')}: {m.match_pct:.1f}%  {cited_tag}",
             f"  {t(_lang, 'label_source')}: {m.source_title}",

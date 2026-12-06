@@ -27,12 +27,8 @@ def test_normalize_whitespace():
     assert normalize(text) == "Hello world here"
 
 
-def test_normalize_removes_non_ascii():
-    text = "Hello \u4e16\u754c world"
-    result = normalize(text)
-    assert "\u4e16\u754c" not in result
-    assert "Hello" in result
-    assert "world" in result
+def test_normalize_keeps_non_ascii():
+    assert normalize("Hello \u4e16\u754c world, caf\u00e9") == "Hello \u4e16\u754c world, caf\u00e9"
 
 
 def test_find_common_phrases():

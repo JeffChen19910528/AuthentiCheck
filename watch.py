@@ -120,6 +120,9 @@ class _Handler(FileSystemEventHandler):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     logging.basicConfig(level=logging.INFO)
     _setup_dirs()
     print("AuthentiCheck — 熱資料夾監控模式")

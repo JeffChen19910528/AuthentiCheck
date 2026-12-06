@@ -5,13 +5,13 @@ a full text-by-text cosine matrix would cost O(pairs²) time and memory (about
 4 GB for a 1000-chunk document); this is linear in the number of pairs, and
 each distinct text is tokenised into n-grams and embedded only once.
 """
-import re
 import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Dict, List, Sequence
 
 from config import AnalysisConfig, DEFAULT_CONFIG
+from preprocessing.language import cjk_bigrams, fold_compatibility, has_cjk, is_cjk_text, strip_cjk, tokens
 
 
 @dataclass
@@ -27,12 +27,10 @@ class SimilarityResult:
     chunk_index: int
 
 
-_TOKEN = re.compile(r"\b\w+\b")
-
-
 def _get_ngrams(text: str, n: int) -> set:
-    tokens = _TOKEN.findall(text.lower())
-    return set(zip(*[tokens[i:] for i in range(n)])) if len(tokens) >= n else set()
+    """n-grams over words; each CJK character counts as a word."""
+    words = tokens(text)
+    return set(zip(*[words[i:] for i in range(n)])) if len(words) >= n else set()
 
 
 def _overlap(grams_a: set, grams_b: set) -> float:
@@ -51,8 +49,16 @@ def _tfidf_pair_cosine(texts_a: Sequence[str], texts_b: Sequence[str]) -> List[f
     from sklearn.feature_extraction.text import TfidfVectorizer
 
     corpus = [text for pair in zip(texts_a, texts_b) for text in pair]
+    words = TfidfVectorizer(stop_words="english").build_analyzer()
+
+    def analyze(text: str) -> List[str]:
+        if not has_cjk(text):
+            return words(text)
+        text = fold_compatibility(text)
+        return words(strip_cjk(text)) + cjk_bigrams(text)
+
     try:
-        matrix = TfidfVectorizer(stop_words="english").fit_transform(corpus)
+        matrix = TfidfVectorizer(analyzer=analyze).fit_transform(corpus)
     except ValueError:  # nothing but stop words / punctuation
         return [0.0] * len(texts_a)
     # rows are L2-normalised, so a row-wise dot product is the cosine
@@ -66,7 +72,11 @@ _model_lock = threading.Lock()
 @lru_cache(maxsize=2)
 def _cached_semantic_model(model_name: str):
     from sentence_transformers import SentenceTransformer
-    return SentenceTransformer(model_name)
+    model = SentenceTransformer(model_name)
+    if model_name == DEFAULT_CONFIG.multilingual_model_name:
+        # its default of 128 tokens would cut off a three-sentence CJK chunk
+        model.max_seq_length = 256
+    return model
 
 
 def _load_semantic_model(model_name: str):
@@ -91,6 +101,12 @@ def _semantic_pair_cosine(
     return np.clip(dots, -1.0, 1.0).tolist()
 
 
+def semantic_model_for(texts: Sequence[str], config: AnalysisConfig = DEFAULT_CONFIG) -> str:
+    """The default model only understands English; Chinese and Japanese
+    documents need the multilingual one."""
+    return config.multilingual_model_name if is_cjk_text(" ".join(texts)) else config.semantic_model_name
+
+
 def compute_similarity(
     chunks: List[object],
     sources_per_chunk: List[List[object]],
@@ -112,7 +128,8 @@ def compute_similarity(
 
     lexical = _tfidf_pair_cosine(chunk_texts, candidates)
     if semantic:
-        semantic_scores = _semantic_pair_cosine(chunk_texts, candidates, config.semantic_model_name)
+        model_name = semantic_model_for([c.text for c in chunks], config)
+        semantic_scores = _semantic_pair_cosine(chunk_texts, candidates, model_name)
     else:
         semantic_scores = [0.0] * len(pairs)
 

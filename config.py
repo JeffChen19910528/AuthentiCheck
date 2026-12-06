@@ -19,6 +19,8 @@ class AnalysisConfig:
     weight_semantic: float = 0.4
     ngram_size: int = 3
     semantic_model_name: str = "all-MiniLM-L6-v2"
+    # used instead for Chinese / Japanese documents (about 470 MB, first use downloads it)
+    multilingual_model_name: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 
     # scoring.scorer / citation.citation_checker
     high_similarity_threshold: float = 0.45
